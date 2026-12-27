@@ -5,3 +5,6 @@ edition = "2021"
 
 [dependencies]
 oren-shared = { path = "../shared" }
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
+rfd = "0.18"
+serde_json = "1"
