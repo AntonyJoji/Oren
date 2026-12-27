@@ -22,3 +22,6 @@ wgpu = { version = "31", default-features = false, features = ["std", "dx12", "w
 pollster = "1"
 bytemuck = { version = "1", features = ["derive"] }
 raw-window-handle = "0.6"
+
+[build-dependencies]
+winresource = "0.1.34"

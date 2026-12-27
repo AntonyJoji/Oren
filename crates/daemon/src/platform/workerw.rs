@@ -6,13 +6,14 @@ use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, ScreenToClient, HBRUSH
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, EnumWindows, FindWindowExW, FindWindowW,
-    GetSystemMetrics, GetWindowLongPtrW, IsWindow, LoadCursorW, PostQuitMessage, RegisterClassW,
-    SendMessageTimeoutW, SetLayeredWindowAttributes, SetParent, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, UnregisterClassW, CS_HREDRAW, CS_VREDRAW, GWL_STYLE, IDC_ARROW, LWA_ALPHA,
-    SM_CXSCREEN, SM_CYSCREEN, SMTO_NORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_ERASEBKGND, WM_PAINT, WM_SIZE, WNDCLASSW, WS_CHILD, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+    GetSystemMetrics, GetWindowLongPtrW, IsWindow, LoadCursorW, LoadIconW, PostQuitMessage,
+    RegisterClassExW, SendMessageTimeoutW, SetLayeredWindowAttributes, SetParent,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, UnregisterClassW, CS_HREDRAW, CS_VREDRAW,
+    GWL_STYLE, HICON, IDC_ARROW, LWA_ALPHA, SM_CXSCREEN, SM_CYSCREEN, SMTO_NORMAL,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
+    WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_PAINT, WM_SIZE,
+    WNDCLASSEXW, WS_CHILD, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    WS_VISIBLE,
 };
 
 const PROGMAN_SPAWN_WORKERW_MSG: u32 = 0x052C;
@@ -53,17 +54,23 @@ impl WorkerWHost {
         let strategy = find_desktop_host()?;
         let hinstance = unsafe { HINSTANCE::from(GetModuleHandleW(None)?) };
 
-        let wc = WNDCLASSW {
+        let app_icon =
+            unsafe { LoadIconW(Some(hinstance), PCWSTR(1 as *const u16)) }.unwrap_or(HICON::default());
+
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(window_proc),
             hInstance: hinstance,
+            hIcon: app_icon,
+            hIconSm: app_icon,
             hCursor: unsafe { LoadCursorW(None, IDC_ARROW)? },
             hbrBackground: HBRUSH::default(),
             lpszClassName: WINDOW_CLASS_NAME,
             ..Default::default()
         };
 
-        let atom = unsafe { RegisterClassW(&wc) };
+        let atom = unsafe { RegisterClassExW(&wc) };
         if atom == 0 {
             return Err(Error::from_thread());
         }

@@ -341,13 +341,107 @@ fn send_command(command: &IpcCommand) -> Result<IpcResponse, String> {
     serde_json::from_str::<IpcResponse>(line.trim()).map_err(|e| e.to_string())
 }
 
+fn load_window_icon() -> Option<egui::IconData> {
+    let ico = include_bytes!("../../../assets/oren.ico");
+    if ico.len() < 6 {
+        return None;
+    }
+    let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+    if ico.len() < 6 + count * 16 {
+        return None;
+    }
+
+    // Pick the best uncompressed 32-bit BGRA entry (prefer 48x48 for crisp taskbar/title bar).
+    let mut best: Option<(usize, usize, usize, usize)> = None;
+    for i in 0..count {
+        let entry = 6 + i * 16;
+        let w = if ico[entry] == 0 {
+            256
+        } else {
+            ico[entry] as usize
+        };
+        let h = if ico[entry + 1] == 0 {
+            256
+        } else {
+            ico[entry + 1] as usize
+        };
+        let bpp = u16::from_le_bytes([ico[entry + 6], ico[entry + 7]]);
+        let size = u32::from_le_bytes([
+            ico[entry + 8],
+            ico[entry + 9],
+            ico[entry + 10],
+            ico[entry + 11],
+        ]) as usize;
+        let offset = u32::from_le_bytes([
+            ico[entry + 12],
+            ico[entry + 13],
+            ico[entry + 14],
+            ico[entry + 15],
+        ]) as usize;
+
+        if bpp != 32 || offset.saturating_add(size) > ico.len() || size < 40 {
+            continue;
+        }
+        // Skip PNG-compressed entries; expect BITMAPINFOHEADER (biSize == 40).
+        let bi_size = u32::from_le_bytes([
+            ico[offset],
+            ico[offset + 1],
+            ico[offset + 2],
+            ico[offset + 3],
+        ]);
+        if bi_size != 40 {
+            continue;
+        }
+        let is_preferred = w == 48 && h == 48;
+        if is_preferred || best.is_none() || (best.is_some_and(|b| b.0 < 48 && w >= 32 && w <= 64)) {
+            best = Some((w, h, offset + 40, size - 40));
+            if is_preferred {
+                break;
+            }
+        }
+    }
+
+    let (w, h, pixel_offset, avail) = best?;
+    let row_bytes = w * 4;
+    if avail < row_bytes * h {
+        return None;
+    }
+
+    // ICO DIB pixels are stored bottom-up in BGRA order; convert to top-down RGBA.
+    let mut rgba = vec![0u8; row_bytes * h];
+    for y in 0..h {
+        let src_row = pixel_offset + (h - 1 - y) * row_bytes;
+        let dst_row = y * row_bytes;
+        for x in 0..w {
+            let s = src_row + x * 4;
+            let d = dst_row + x * 4;
+            rgba[d] = ico[s + 2];
+            rgba[d + 1] = ico[s + 1];
+            rgba[d + 2] = ico[s];
+            rgba[d + 3] = ico[s + 3];
+        }
+    }
+
+    Some(egui::IconData {
+        rgba,
+        width: w as u32,
+        height: h as u32,
+    })
+}
+
 fn main() -> eframe::Result {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([460.0, 290.0])
+        .with_min_inner_size([420.0, 260.0])
+        .with_resizable(false)
+        .with_title("Oren Settings");
+
+    if let Some(icon) = load_window_icon() {
+        viewport = viewport.with_icon(icon);
+    }
+
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([460.0, 290.0])
-            .with_min_inner_size([420.0, 260.0])
-            .with_resizable(false)
-            .with_title("Oren Settings"),
+        viewport,
         ..Default::default()
     };
 
