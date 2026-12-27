@@ -116,6 +116,7 @@ pub struct VideoDecoder {
     stride: u32,
     fps_num: u32,
     fps_den: u32,
+    speed: f32,
     pts_origin_100ns: Option<i64>,
     wall_origin: Instant,
     next_frame_due: Instant,
@@ -167,6 +168,7 @@ impl VideoDecoder {
             stride,
             fps_num,
             fps_den,
+            speed: 1.0,
             pts_origin_100ns: None,
             wall_origin: now,
             next_frame_due: now,
@@ -192,6 +194,17 @@ impl VideoDecoder {
     /// Returns when the next decoded frame should be presented.
     pub fn next_frame_due(&self) -> Instant {
         self.next_frame_due
+    }
+
+    /// Updates playback speed multiplier (clamped to `0.1..=4.0`) and resets pacing smoothly.
+    pub fn set_speed(&mut self, speed: f32) {
+        let clamped = speed.clamp(0.1, 4.0);
+        if (self.speed - clamped).abs() > 0.001 {
+            self.speed = clamped;
+            self.pts_origin_100ns = None;
+            self.wall_origin = Instant::now();
+            self.next_frame_due = self.wall_origin;
+        }
     }
 
     /// Reads the next NV12 frame, invoking `on_frame` while the Media Foundation buffer
@@ -374,8 +387,9 @@ impl VideoDecoder {
             }
         };
 
-        let delta_100ns = timestamp_100ns.saturating_sub(origin).max(0) as u64;
-        let target = self.wall_origin + Duration::from_nanos(delta_100ns.saturating_mul(100));
+        let delta_100ns = timestamp_100ns.saturating_sub(origin).max(0) as f64;
+        let scaled_ns = (delta_100ns * 100.0) / (self.speed.max(0.1) as f64);
+        let target = self.wall_origin + Duration::from_nanos(scaled_ns as u64);
 
         // Guard against drift if the process was suspended or a frame arrived late.
         let frame_interval = self.default_frame_interval();
@@ -389,12 +403,13 @@ impl VideoDecoder {
     }
 
     fn default_frame_interval(&self) -> Duration {
-        if self.fps_num == 0 || self.fps_den == 0 {
-            Duration::from_nanos(HNS_PER_SECOND * 100 / 30)
+        let base_ns = if self.fps_num == 0 || self.fps_den == 0 {
+            HNS_PER_SECOND * 100 / 30
         } else {
-            let ns = (1_000_000_000u64).saturating_mul(self.fps_den as u64) / (self.fps_num as u64);
-            Duration::from_nanos(ns.max(4_000_000))
-        }
+            (1_000_000_000u64).saturating_mul(self.fps_den as u64) / (self.fps_num as u64)
+        };
+        let scaled = (base_ns as f64) / (self.speed.max(0.1) as f64);
+        Duration::from_nanos((scaled as u64).max(4_000_000))
     }
 }
 

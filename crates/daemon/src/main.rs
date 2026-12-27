@@ -57,6 +57,14 @@ fn main() {
     }
 }
 
+fn effective_fps_cap(config: &OrenConfig) -> Option<u32> {
+    if config.fps_cap > 0 {
+        Some(config.fps_cap)
+    } else {
+        config.fps_limit.filter(|&f| f > 0)
+    }
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut config: OrenConfig = load_config();
     if let Some(cli_video) = std::env::args_os().nth(1).map(PathBuf::from) {
@@ -97,6 +105,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             height,
         )?
     };
+    renderer.set_display_options(config.framing, config.rotation);
+
     println!(
         "Renderer ready: {} ({:?}) @ {}x{}",
         renderer.adapter_name(),
@@ -106,7 +116,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let mut decoder: Option<VideoDecoder> = None;
-    if let Err(err) = apply_mode(&config.mode, &mut renderer, &mut decoder) {
+    if let Err(err) = apply_mode(&config.mode, config.speed, &mut renderer, &mut decoder) {
         eprintln!("Failed to load configured wallpaper ({err}); falling back to shader.");
         config.mode = SharedWallpaperMode::Shader;
         renderer.set_shader_mode();
@@ -116,7 +126,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     println!("IPC listening on {}", oren_shared::PIPE_NAME);
     println!("Oren wallpaper host running. Press Ctrl+C to exit.");
 
-    let start = Instant::now();
+    let mut last_tick = Instant::now();
+    let mut shader_time = 0.0f32;
     let mut msg = MSG::default();
 
     'main: loop {
@@ -143,18 +154,32 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     let _ = save_config(&config);
                     let _ = req.reply.send(IpcResponse::Ok);
                 }
+                IpcCommand::ApplyDisplay {
+                    framing,
+                    rotation,
+                    speed,
+                    fps_cap,
+                } => {
+                    config.framing = framing;
+                    config.rotation = rotation;
+                    config.speed = speed.clamp(0.1, 4.0);
+                    config.fps_cap = fps_cap;
+                    renderer.set_display_options(config.framing, config.rotation);
+                    if let Some(dec) = decoder.as_mut() {
+                        dec.set_speed(config.speed);
+                    }
+                    let _ = save_config(&config);
+                    let _ = renderer.render(shader_time);
+                    let _ = req.reply.send(IpcResponse::Ok);
+                }
                 IpcCommand::SetMode(new_mode) => {
-                    match apply_mode(&new_mode, &mut renderer, &mut decoder) {
+                    match apply_mode(&new_mode, config.speed, &mut renderer, &mut decoder) {
                         Ok(()) => {
                             config.mode = new_mode;
-                            let resp = match save_config(&config) {
-                                Ok(()) => IpcResponse::Ok,
-                                Err(err) => {
-                                    eprintln!("Failed to save config: {err}");
-                                    IpcResponse::Ok
-                                }
-                            };
-                            let _ = req.reply.send(resp);
+                            if let Err(err) = save_config(&config) {
+                                eprintln!("Failed to save config: {err}");
+                            }
+                            let _ = req.reply.send(IpcResponse::Ok);
                         }
                         Err(err) => {
                             let _ = req.reply.send(IpcResponse::Error(err));
@@ -163,14 +188,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 IpcCommand::ReloadConfig => {
                     let reloaded = load_config();
-                    match apply_mode(&reloaded.mode, &mut renderer, &mut decoder) {
-                        Ok(()) => {
-                            config = reloaded;
-                            let _ = req.reply.send(IpcResponse::Ok);
+                    renderer.set_display_options(reloaded.framing, reloaded.rotation);
+                    let mode_changed = reloaded.mode != config.mode;
+                    if mode_changed {
+                        match apply_mode(&reloaded.mode, reloaded.speed, &mut renderer, &mut decoder)
+                        {
+                            Ok(()) => {
+                                config = reloaded;
+                                let _ = req.reply.send(IpcResponse::Ok);
+                            }
+                            Err(err) => {
+                                let _ = req.reply.send(IpcResponse::Error(err));
+                            }
                         }
-                        Err(err) => {
-                            let _ = req.reply.send(IpcResponse::Error(err));
+                    } else {
+                        if let Some(dec) = decoder.as_mut() {
+                            dec.set_speed(reloaded.speed);
                         }
+                        config = reloaded;
+                        let _ = renderer.render(shader_time);
+                        let _ = req.reply.send(IpcResponse::Ok);
                     }
                 }
                 IpcCommand::Shutdown => {
@@ -186,9 +223,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             resized = true;
         }
 
+        let now = Instant::now();
+        let dt = now.duration_since(last_tick).as_secs_f32().min(0.1);
+        last_tick = now;
+
         if config.paused {
             if resized {
-                let _ = renderer.render(start.elapsed().as_secs_f32());
+                let _ = renderer.render(shader_time);
             } else {
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -198,7 +239,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         match renderer.mode() {
             WallpaperMode::Video => {
                 if let Some(dec) = decoder.as_mut() {
-                    let now = Instant::now();
                     let due = dec.next_frame_due();
                     if now >= due {
                         match dec.read_next_frame(|frame| renderer.upload_video_frame(&frame)) {
@@ -226,11 +266,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             WallpaperMode::Shader => {
+                shader_time += dt * config.speed.clamp(0.1, 4.0);
                 let frame_start = Instant::now();
-                let status = renderer.render(start.elapsed().as_secs_f32());
+                let status = renderer.render(shader_time);
                 if status == FrameStatus::Skipped {
                     std::thread::sleep(Duration::from_millis(16));
-                } else if let Some(fps) = config.fps_limit.filter(|&f| f > 0) {
+                } else if let Some(fps) = effective_fps_cap(&config) {
                     let target = Duration::from_secs_f64(1.0 / fps as f64);
                     if let Some(rem) = target.checked_sub(frame_start.elapsed()) {
                         std::thread::sleep(rem);
@@ -254,6 +295,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
 fn apply_mode(
     mode: &SharedWallpaperMode,
+    speed: f32,
     renderer: &mut Renderer,
     decoder: &mut Option<VideoDecoder>,
 ) -> Result<(), String> {
@@ -266,6 +308,7 @@ fn apply_mode(
         }
         SharedWallpaperMode::Video { path } => {
             let mut dec = VideoDecoder::open(Path::new(path)).map_err(|e| e.to_string())?;
+            dec.set_speed(speed);
             renderer.enable_video_mode(dec.width(), dec.height());
             dec.read_next_frame(|frame| renderer.upload_video_frame(&frame))
                 .map_err(|e| e.to_string())?;

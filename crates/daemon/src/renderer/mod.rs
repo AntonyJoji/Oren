@@ -2,6 +2,7 @@ use std::fmt;
 use std::num::NonZeroIsize;
 
 use bytemuck::{Pod, Zeroable};
+use oren_shared::{FramingMode, Rotation};
 use raw_window_handle::{
     RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle,
 };
@@ -61,12 +62,16 @@ pub struct Uniforms {
     pub resolution: [f32; 2],
 }
 
-/// Uniform buffer payload for the video playback pipeline.
+/// Uniform buffer payload for the video playback pipeline (32 bytes, 16-byte aligned).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 struct VideoUniforms {
     screen_size: [f32; 2],
     video_size: [f32; 2],
+    framing_mode: u32,
+    rotation: u32,
+    _pad0: u32,
+    _pad1: u32,
 }
 
 struct VideoResources {
@@ -90,6 +95,8 @@ pub struct Renderer {
     shader_bind_group: wgpu::BindGroup,
     video: Option<VideoResources>,
     mode: WallpaperMode,
+    framing: FramingMode,
+    rotation: Rotation,
     adapter_name: String,
     backend: wgpu::Backend,
 }
@@ -283,6 +290,8 @@ impl Renderer {
             shader_bind_group,
             video: None,
             mode: WallpaperMode::Shader,
+            framing: FramingMode::Fill,
+            rotation: Rotation::Deg0,
             adapter_name: adapter_info.name,
             backend: adapter_info.backend,
         })
@@ -548,6 +557,12 @@ impl Renderer {
         self.mode = WallpaperMode::Shader;
     }
 
+    /// Updates framing and rotation applied to rendered video frames.
+    pub fn set_display_options(&mut self, framing: FramingMode, rotation: Rotation) {
+        self.framing = framing;
+        self.rotation = rotation;
+    }
+
     /// Returns the active GPU adapter name.
     pub fn adapter_name(&self) -> &str {
         &self.adapter_name
@@ -586,6 +601,10 @@ impl Renderer {
                 let uniforms = VideoUniforms {
                     screen_size: [self.config.width as f32, self.config.height as f32],
                     video_size: [video.width as f32, video.height as f32],
+                    framing_mode: self.framing.as_shader_id(),
+                    rotation: self.rotation.as_shader_id(),
+                    _pad0: 0,
+                    _pad1: 0,
                 };
                 self.queue
                     .write_buffer(&video.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
